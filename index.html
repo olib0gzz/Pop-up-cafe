@@ -787,13 +787,13 @@ function receiptSpec(o, test) {
   const R = [];
   if (test) R.push({k: 'c', t: '*** TEST PRINT ***', b: 1});
   const when = new Date(o.ts).toLocaleDateString('en-PH', {month: 'numeric', day: 'numeric', year: '2-digit'}) + ' ' + fmtTime(o.ts);
-  const name = 'Name: ' + (o.customer || '__________');
+  const name = {pre: 'For ', t: o.customer || '__________', b: 1, sz: 'ml'};   // "For" regular, the name bold
   if (S.printLogo) {   // logo in the top-left corner, order details beside it
-    R.push({k: 'head', alt: S.shopName, lines: [{t: when, sz: 's', a: 'r'}, {gap: 1}, {t: 'Order #' + pad3(o.no), b: 1, sz: 'ml'}, {t: name, b: 1, sz: 'ml'}].concat(S.cashier ? [{t: 'Cashier: ' + S.cashier, sz: 's'}] : [])});
+    R.push({k: 'head', alt: S.shopName, lines: [{t: when, sz: 's', a: 'r'}, {gap: 1}, {t: 'Order #' + pad3(o.no), b: 1, sz: 'ml'}, name].concat(S.cashier ? [{t: 'Cashier: ' + S.cashier, sz: 's'}] : [])});
   } else {
     R.push({k: 'c', t: S.shopName, sz: 'l', b: 1}, {k: 'hr'}, {k: 'lr', l: 'Order #' + pad3(o.no), r: when});
     if (S.cashier) R.push({k: 'lr', l: 'Cashier', r: S.cashier});
-    R.push({k: 't', t: name, b: 1, sz: 'ml'});
+    R.push(Object.assign({k: 't'}, name));
   }
   if (S.address) R.push({k: 'c', t: S.address, sz: 's'});
   if (S.contact) R.push({k: 'c', t: S.contact, sz: 's'});
@@ -818,7 +818,7 @@ function receiptSpec(o, test) {
 }
 function baristaSpec(o) {
   const R = [{k: 'c', t: 'BARISTA TICKET', b: 1}, {k: 'c', t: '#' + pad3(o.no), sz: 'xl', b: 1}];
-  R.push(o.customer ? {k: 'c', t: o.customer, sz: 'l', b: 1} : {k: 'c', t: 'Name: ______________', sz: 'ml', b: 1});
+  R.push(o.customer ? {k: 'c', t: o.customer, sz: 'l', b: 1} : {k: 'c', t: 'For ______________', sz: 'ml', b: 1});
   R.push({k: 'c', t: fmtTime(o.ts)}, {k: 'hr'});
   o.lines.forEach(l => {
     R.push({k: 't', t: l.qty + ' x ' + l.name + (l.variant ? ' ' + l.variant : ''), b: 1, sz: 'l'});
@@ -852,9 +852,9 @@ function specToHTML(spec) {
     if (r.k === 'hr') return '<div class="r-hr"></div>';
     if (r.k === 'gap') return '<div class="r-gap"></div>';
     if (r.k === 'img') return `<img class="r-logo" src="${RECEIPT_LOGO}" alt="${esc(r.alt || '')}" style="width:${r.w * 100}%">`;
-    if (r.k === 'head') return `<div class="r-head"><img src="${RECEIPT_LOGO}" alt="${esc(r.alt || '')}"><div>${r.lines.map(l => l.gap ? '<div class="r-hgap"></div>' : `<div class="${cls(l)}" ${l.a === 'r' ? 'style="text-align:right"' : ''}>${esc(l.t)}</div>`).join('')}</div></div>`;
+    if (r.k === 'head') return `<div class="r-head"><img src="${RECEIPT_LOGO}" alt="${esc(r.alt || '')}"><div>${r.lines.map(l => l.gap ? '<div class="r-hgap"></div>' : `<div class="${cls(l)}" ${l.a === 'r' ? 'style="text-align:right"' : ''}>${l.pre ? `<span style="font-weight:400">${esc(l.pre)}</span>` : ''}${esc(l.t)}</div>`).join('')}</div></div>`;
     if (r.k === 'c') return `<div class="r-c ${cls(r)}">${esc(r.t)}</div>`;
-    if (r.k === 't') return `<div class="${cls(r)}">${esc(r.t)}</div>`;
+    if (r.k === 't') return `<div class="${cls(r)}">${r.pre ? `<span style="font-weight:400">${esc(r.pre)}</span>` : ''}${esc(r.t)}</div>`;
     return `<div class="r-row ${cls(r)}"><span>${esc(r.l)}</span><span>${esc(r.r)}</span></div>`;
   }).join('') + '</div>';
 }
@@ -900,18 +900,30 @@ function specToCanvas(spec, W, o = {}) {
       const tx = pad + (L ? L + Math.round(base * .7) : 0), tw = W - pad - tx, tl = [];
       r.lines.forEach(ln => {
         if (ln.gap) { tl.push({gap: Math.round(base * .7 * ln.gap)}); return; }
-        const f = fontOf(ln); mc.font = f; const lh = Math.round(SZ[ln.sz || 'm'] * 1.25);
-        wrap(ln.t, tw).forEach(t => tl.push({font: f, t, lh, a: ln.a === 'r' ? 'right' : 'left'}));
+        const f = fontOf(ln), lh = Math.round(SZ[ln.sz || 'm'] * 1.25);
+        let pf = null, pw = 0;
+        if (ln.pre) { pf = fontOf(Object.assign({}, ln, {b: 0})).replace(/^\d+/, '400'); mc.font = pf; pw = Math.round(mc.measureText(ln.pre).width); }
+        mc.font = f;
+        wrap(ln.t, tw - pw).forEach((t, i) => tl.push({font: f, t, lh, a: ln.a === 'r' ? 'right' : 'left', dx: pw, pre: i === 0 && pf ? {font: pf, t: ln.pre} : null}));
       });
       const th = tl.reduce((a, l) => a + (l.gap || l.lh), 0), hh = Math.max(Lh, th);
       if (L) ops.push({img: logoImg, x: pad, y, w: L, h: Lh});   // logo in the top-left corner
-      let ty = y; tl.forEach(l => { if (l.gap) { ty += l.gap; return; } ops.push({font: l.font, t: l.t, x: l.a === 'right' ? W - pad : tx, y: ty, a: l.a}); ty += l.lh; });
+      let ty = y; tl.forEach(l => {
+        if (l.gap) { ty += l.gap; return; }
+        if (l.pre) ops.push({font: l.pre.font, t: l.pre.t, x: tx, y: ty, a: 'left'});
+        ops.push({font: l.font, t: l.t, x: l.a === 'right' ? W - pad : tx + (l.dx || 0), y: ty, a: l.a}); ty += l.lh;
+      });
       y += hh + Math.round(base * .35); return;
     }
     const font = fontOf(r); mc.font = font;
     const lh = Math.round(SZ[r.sz || 'm'] * 1.28);
     if (r.k === 'c') { wrap(r.t, inner).forEach(t => { ops.push({font, t, x: W / 2, y, a: 'center'}); y += lh; }); return; }
-    if (r.k === 't') { const ind = r.ind ? Math.round(base * 1.1) : 0; wrap(r.t, inner - ind).forEach(t => { ops.push({font, t, x: pad + ind, y, a: 'left'}); y += lh; }); return; }
+    if (r.k === 't') {
+      const ind = r.ind ? Math.round(base * 1.1) : 0; let pw = 0, pf = null;
+      if (r.pre) { pf = fontOf(Object.assign({}, r, {b: 0})).replace(/^\d+/, '400'); mc.font = pf; pw = Math.round(mc.measureText(r.pre).width); mc.font = font; }
+      wrap(r.t, inner - ind - pw).forEach((t, i) => { if (i === 0 && pf) ops.push({font: pf, t: r.pre, x: pad + ind, y, a: 'left'}); ops.push({font, t, x: pad + ind + pw, y, a: 'left'}); y += lh; });
+      return;
+    }
     const rw = r.r ? mc.measureText(r.r).width : 0;
     const lines = wrap(r.l || '', Math.max(40, inner - rw - base * .6));
     lines.forEach((t, i) => { ops.push({font, t, x: pad, y, a: 'left'}); if (i === 0 && r.r) ops.push({font, t: r.r, x: W - pad, y, a: 'right'}); y += lh; });
