@@ -416,6 +416,7 @@ th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.07
           <div class="tools"><label for="oDate">Date<input type="date" id="oDate"></label></div>
         </div>
         <div class="card" id="oList"></div>
+        <div><button class="ghost danger-text" id="oDelDay" type="button" hidden>Delete all orders on this day</button></div>
       </div>
     </section>
 
@@ -1545,17 +1546,42 @@ function renderOrders() {
         ${o.voided ? ' <span class="pill">Voided</span>' : ''}</span>
       <span class="o-amt">${money(o.total)}<small>${esc(o.method)}</small></span>
     </button>`).join('') : '<div class="empty">No orders on this day.</div>';
+  $('#oDelDay').hidden = !os.length;
 }
+/* Delete orders completely (for test orders): gone from the list and the totals, ingredients go back into stock.
+   If a day ends up with no orders, order numbers for that day start again at #001. */
+function deleteOrders(list) {
+  const ids = new Set(list.map(o => o.id));
+  list.forEach(o => { if (!o.voided) restoreUsage(o); });
+  ORDERS = ORDERS.filter(o => !ids.has(o.id));
+  if (SEQ.date && !ORDERS.some(o => dkey(o.ts) === SEQ.date)) SEQ = {date: '', n: 0};
+  saveOrders(); renderOrders(); renderHeader(); if (view === 'register') renderTicket();
+}
+$('#oDelDay').addEventListener('click', async () => {
+  const k = $('#oDate').value, list = ORDERS.filter(o => dkey(o.ts) === k); if (!list.length) return;
+  const total = list.filter(o => !o.voided).reduce((a, o) => a + o.total, 0);
+  if (await confirmBox({title: `Delete all ${list.length} order${list.length === 1 ? '' : 's'} on ${fmtKey(k)}?`,
+      body: `They are removed for good, along with ${money(total)} in sales. Their ingredients go back into inventory${k === today() ? ' and the next order is #001 again' : ''}. Use this for test orders only.`, ok: 'Delete orders', danger: true})) {
+    deleteOrders(list); toast(`Deleted ${list.length} order${list.length === 1 ? '' : 's'}`);
+  }
+});
 $('#oDate').addEventListener('change', renderOrders);
 $('#oList').addEventListener('click', e => {
   const b = e.target.closest('.o-row'); if (!b) return;
   const o = ORDERS.find(x => x.id === b.dataset.id); if (!o) return;
   const m = openModal(`<div class="m-head"><h2>Order #${pad3(o.no)}</h2><span class="muted">${fmtTime(o.ts)}</span></div>
     <div class="paper" id="vPaper">${specToHTML(receiptSpec(o))}</div>
-    <div class="m-actions stack">${o.voided ? '' : '<button class="ghost danger-text span" id="vVoid" type="button">Void order</button>'}
-      <button class="primary" id="vPrint" type="button">Reprint receipt</button></div>`, true);
+    <div class="m-actions stack">${o.voided ? '' : '<button class="ghost danger-text" id="vVoid" type="button">Void order</button>'}
+      <button class="ghost danger-text ${o.voided ? 'span' : ''}" id="vDel" type="button">Delete order</button>
+      <button class="primary" id="vPrint" type="button">Reprint receipt</button></div>
+    <p class="hint">Void keeps the order in the list, marked voided. Delete removes it completely: use it for test orders.</p>`, true);
   previewPaper($('#vPaper', m));
   $('#vPrint', m).onclick = () => printOrder(o, {receipt: true});
+  $('#vDel', m).onclick = async () => {
+    if (await confirmBox({title: `Delete order #${pad3(o.no)}?`, body: `It is removed for good${o.voided ? '' : `, along with ${money(o.total)} in sales, and its ingredients go back into inventory`}. Use this for test orders only.`, ok: 'Delete order', danger: true})) {
+      deleteOrders([o]); toast(`Order #${pad3(o.no)} deleted`);
+    }
+  };
   if (!o.voided) $('#vVoid', m).onclick = async () => {
     if (await confirmBox({title: `Void order #${pad3(o.no)}?`, body: `${money(o.total)} will be removed from sales totals and its ingredients go back into inventory. The order stays in the list, marked voided.`, ok: 'Void order', danger: true})) {
       o.voided = true; o.voidedAt = Date.now(); saveOrders(); restoreUsage(o); renderOrders(); renderHeader(); toast(`Order #${pad3(o.no)} voided`);
