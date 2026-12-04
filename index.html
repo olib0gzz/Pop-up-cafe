@@ -1155,7 +1155,7 @@ function printNiimbot(pages) {
     c.stopHeartbeat();
     const task = c.protocol.newPrintTask(taskName, {
       totalPages: n, density: +S.niimDensity || 3, labelType: L.LabelType.WithGaps,
-      pageColor: L.PageColorType.SingleColor, statusPollIntervalMs: 100, statusTimeoutMs: 10000});
+      pageColor: L.PageColorType.SingleColor, statusPollIntervalMs: 40, statusTimeoutMs: 10000});
     let err = null;
     try {
       pstat('', `Sending label 1 of ${n}`, 'Starting…', 1);
@@ -1165,7 +1165,9 @@ function printNiimbot(pages) {
         await task.waitForPageFinished();
       }
       cur = n - 1;
-      await task.waitForFinished();
+      // D110 (Automatic for the B21S): the page check above is the finish check, so go straight to "stop".
+      // Its second check only delays "stop", and in that gap the B21S starts feeding the receipt again.
+      if (taskName !== 'D110') await task.waitForFinished();
     } catch (e) { err = e; }
     try { await task.printEnd(); } catch (e) { if (!err) err = e; }
     c.off('printpacketprogress', onSend); c.off('printprogress', onPrint);
