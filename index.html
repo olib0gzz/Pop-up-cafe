@@ -503,8 +503,9 @@ th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.07
               <div class="field"><label class="label" for="s-niimShiftX">Move print left / right (mm)</label><input id="s-niimShiftX" data-key="niimShiftX" type="number" step="0.5" min="-3" max="3" inputmode="decimal"></div>
               <div class="field"><label class="label" for="s-niimShiftY">Move print up / down (mm)</label><input id="s-niimShiftY" data-key="niimShiftY" type="number" step="0.5" min="-5" max="5" inputmode="decimal"></div></div>
             <p class="hint" data-niim-only>Negative moves left or up. Change it, then use Test print until the receipt sits in the middle of the label.</p>
-            <div class="field" data-niim-only><div class="label">Bluetooth sending</div>
-              <p class="hint" id="niimMode">Every piece of the label is confirmed by the printer, so receipts never print half-blank.</p></div>
+            <div class="field" data-niim-only><label class="label" for="s-niimSend">Bluetooth sending</label>
+              <select id="s-niimSend" data-key="niimSend"><option value="reliable">Confirmed (slower, always complete)</option><option value="grouped">Faster (grouped, do a test print first)</option></select>
+              <p class="hint" id="niimMode"></p></div>
             <div class="field" data-niim-only><label class="label" for="s-niimTask">Printer protocol</label>
               <select id="s-niimTask" data-key="niimTask"><option value="auto">Automatic (recommended)</option><option value="D110">D110</option><option value="B21_V1">B21 V1</option><option value="B1">B1</option><option value="D110M_V4">D110M V4</option></select>
               <p class="hint">Only change this if labels repeat, print blank or show a data error. Try one, then Test print.</p></div>
@@ -664,7 +665,7 @@ function load() {
   if (!S.noOfficialLine) { S.notOfficial = false; S.noOfficialLine = true; store.set('settings', S); }
   if (!S.label5050) { S.paper = 'l5050'; S.label5050 = true; store.set('settings', S); }
   if (!S.niimV11) { S.niimV11 = true; }
-  if (S.niimSend !== 'reliable') { S.niimSend = 'reliable'; store.set('settings', S); }   // confirmed sending only   // balanced dropped data on iPad: blank labels
+  if (!['reliable', 'grouped'].includes(S.niimSend)) { S.niimSend = 'reliable'; store.set('settings', S); }   // Balanced/Fast removed: they dropped data   // balanced dropped data on iPad: blank labels
   if (!S.niimV8) { if (S.niimShiftX == null || S.niimShiftX === '') S.niimShiftX = '-3'; if (S.niimShiftY == null || S.niimShiftY === '') S.niimShiftY = '0'; S.niimTask = S.niimTask || 'auto'; S.niimV8 = true; store.set('settings', S); }
   if (!S.niimV5) { S.paper = 'l5050'; S.printMode = 'niimbot'; S.niimDensity = S.niimDensity || '3'; S.niimV5 = true; store.set('settings', S); }
   if (!S.brandMB) { if (!S.shopName || ['Eyes Wide Open', 'Pop-Up Coffee'].includes(S.shopName)) S.shopName = 'Matcha Buddies'; S.printLogo = true; S.brandMB = true; S.brandV4 = true; store.set('settings', S); }
@@ -1098,14 +1099,31 @@ function niimReliable() {
   if (!ch) return;
   if (!ch.__orig) ch.__orig = ch.writeValueWithoutResponse.bind(ch);
   const canConfirm = ch.properties && ch.properties.write && typeof ch.writeValueWithResponse === 'function';
-  const mode = 'reliable';   // Balanced/Fast dropped label data on iPad (half-printed receipts), so always confirm
-  let n = 0;
-  if (canConfirm && mode === 'reliable') {
+  const mode = NB.forceConfirmed ? 'reliable' : (S.niimSend === 'grouped' ? 'grouped' : 'reliable');
+  if (canConfirm && mode === 'grouped') {
+    // Faster: while one group is waiting for the printer's confirmation, collect the next pieces and send
+    // them together (up to 180 bytes per write). Same bytes, same order, every write still confirmed.
+    const LIMIT = 180; let q = [], qlen = 0, inflight = null, timer = null, failed = null;
+    const send = () => {
+      const buf = new Uint8Array(qlen); let o = 0; q.forEach(u => { buf.set(u, o); o += u.length; }); q = []; qlen = 0;
+      inflight = ch.writeValueWithResponse(buf).catch(e => { failed = e; })
+        .finally(() => { inflight = null; if (qlen >= LIMIT) send(); else if (qlen) arm(); });
+      return inflight;
+    };
+    const arm = () => { if (!timer) timer = setTimeout(() => { timer = null; if (qlen && !inflight) send(); }, 6); };
+    ch.writeValueWithoutResponse = async d => {
+      if (failed) { const e = failed; failed = null; throw e; }
+      const u = new Uint8Array(d instanceof ArrayBuffer ? d.slice(0) : d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+      while (qlen && qlen + u.length > LIMIT) { if (inflight) await inflight; else send(); }
+      if (failed) { const e = failed; failed = null; throw e; }
+      q.push(u); qlen += u.length;
+      if (!inflight && qlen >= LIMIT) send(); else arm();   // a lone command still goes out within 6 ms
+    };
+    c.setPacketInterval(0); NB.mode = 'grouped';
+  } else if (canConfirm) {
     ch.writeValueWithoutResponse = d => ch.writeValueWithResponse(d); c.setPacketInterval(0); NB.mode = 'confirmed';
-  } else if (canConfirm && mode === 'balanced') {
-    ch.writeValueWithoutResponse = d => (++n % 8 === 0 ? ch.writeValueWithResponse(d) : ch.__orig(d)); c.setPacketInterval(0); NB.mode = 'balanced';
   } else {
-    ch.writeValueWithoutResponse = ch.__orig; c.setPacketInterval(mode === 'fast' ? 10 : (isIOS ? 25 : 10)); NB.mode = 'paced';
+    ch.writeValueWithoutResponse = ch.__orig; c.setPacketInterval(isIOS ? 25 : 10); NB.mode = 'paced';
   }
 }
 function niimError(e) {
@@ -1970,7 +1988,9 @@ function renderPrinter() {
   $('#btDot').className = 'dot ' + (on ? 'ok' : 'bad');
   $('#btStatus').textContent = on ? 'Connected to ' + (dev.name || 'printer') : (dev ? 'Printer disconnected' : 'No printer connected');
   $('#btConnect').textContent = on ? 'Change printer' : (dev ? 'Reconnect' : 'Connect printer');
-  const nmEl = $('#niimMode'); if (nmEl) nmEl.textContent = nm && nbConnected() && NB.mode !== 'confirmed' ? 'Connected: this printer can’t confirm pieces, so data is sent slowly instead.' : 'Every piece of the label is confirmed by the printer, so receipts never print half-blank.';
+  const nmEl = $('#niimMode'); if (nmEl) nmEl.textContent = (nm && nbConnected() && NB.mode === 'paced') ? 'Connected: this printer can’t confirm pieces, so data is sent slowly instead.'
+    : S.niimSend === 'grouped' ? 'Sends several pieces at a time and waits for one confirmation for the group. If a test print comes out incomplete, switch back to Confirmed.'
+    : 'Every piece of the label is confirmed by the printer, so receipts never print half-blank.';
 }
 async function renderAppStatus() {
   const rows = [];
